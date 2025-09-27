@@ -1,122 +1,135 @@
-#include <SPI.h>
+#include <WiFi.h>           // For ESP32; use <ESP8266WiFi.h> for ESP8266
+#include <PubSubClient.h>
 #include <TFT_eSPI.h>
 
-#define firstScreenCS 14
+TFT_eSPI tft = TFT_eSPI();  
 
-TFT_eSPI tft = TFT_eSPI();  // Shared instance
+// WiFi credentials
+const char* ssid = "Forum";
+const char* password = "03Forum25";
 
-const int minValue = 0;
-const int maxValue = 100;
-bool bigNumber = true;
+// MQTT broker
+const char* mqtt_server = "172.16.1.186";
+const int mqtt_port = 1883;
+const char* mqtt_topic = "face/emotion";
 
-const int centerX = 120;
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+const int centerX1 = 80;  
+const int centerX2 = 200;  
 const int centerY = 120;
-const int radius = 100;
+const int eyeWidth = 20;  
+const int eyeHeight = 40;  
+const int borderThickness = 3;
+const int pupilRadius = 8;
 
-// Per-display tracking
-int lastValue1 = -1;
-int lastValue2 = -1;
+String currentEmotion = "neutral"; // Default emotion
 
-// --- Helper to select one screen ---
-void selectScreen(int csPin) {
-  digitalWrite(firstScreenCS, HIGH);
-  digitalWrite(csPin, LOW);
-}
-
-void deselectScreens() {
-  digitalWrite(firstScreenCS, HIGH);
-}
-
-// --- Draw static gauge elements ---
-void drawGaugeBackground() {
-  tft.fillScreen(TFT_BLACK);
-
-  for (int i = -135; i <= 135; i++) {
-    int r = radius - 8;
-    int x = centerX + cos(radians(i)) * r;
-    int y = centerY + sin(radians(i)) * r;
-    tft.drawPixel(x, y, TFT_DARKGREY);
+void drawEye(int x, int y, int pupilOffsetX, bool happy = false) {
+  // Draw pill-shaped border
+  for (int i = 0; i < borderThickness; i++) {
+    tft.drawEllipse(x, y, eyeWidth + i, eyeHeight + i, TFT_WHITE);
   }
 
-  for (int i = 0; i <= 100; i += 5) {
-    int angle = map(i, 0, 100, -135, 135);
-    int x0 = centerX + cos(radians(angle)) * (radius - 20);
-    int y0 = centerY + sin(radians(angle)) * (radius - 20);
-    int x1 = centerX + cos(radians(angle)) * (radius - 10);
-    int y1 = centerY + sin(radians(angle)) * (radius - 10);
-    uint16_t color = (i % 10 == 0) ? TFT_CYAN : TFT_DARKCYAN;
-    tft.drawLine(x0, y0, x1, y1, color);
+  // Draw pupil
+  tft.fillCircle(x + pupilOffsetX, y, pupilRadius, TFT_WHITE);
 
-    if (i % 20 == 0) {
-      int tx = centerX + cos(radians(angle)) * (radius - 30);
-      int ty = centerY + sin(radians(angle)) * (radius - 30);
-      tft.setTextColor(TFT_CYAN);
-      tft.setTextSize(bigNumber ? 2 : 1);
-      bigNumber = !bigNumber;
-      tft.setTextDatum(MC_DATUM);
-      tft.drawNumber(i, tx, ty);
+  // Draw a small curve for "happy" emotion
+  if (happy) {
+    tft.drawArc(x, y + 10, 10, 8, 0, 180, TFT_BLUE, TFT_BLACK, true);
+
+  }
+}
+
+void setup_wifi() {
+  delay(10);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("WiFi connected");
+}
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  String message;
+  for (int i = 0; i < length; i++) {
+    message += (char)payload[i];
+  }
+  currentEmotion = message;
+  Serial.println("Received emotion: " + currentEmotion);
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    if (client.connect("ESP32Face")) {
+      client.subscribe(mqtt_topic);
+    } else {
+      delay(5000);
     }
   }
 }
 
-// --- Draw and erase needle per screen ---
-void drawGaugeNeedle(int value, int lastValue) {
-  // Erase old needle
-  if (lastValue >= 0 && lastValue <= 100) {
-    float angleOld = map(lastValue, minValue, maxValue, -140, 140);
-    int oldX = centerX + cos(radians(angleOld)) * (radius - 20);
-    int oldY = centerY + sin(radians(angleOld)) * (radius - 20);
-    tft.drawLine(centerX, centerY, oldX, oldY, TFT_BLACK);
-  }
-
-  // Draw new needle
-  float angle = map(value, minValue, maxValue, -140, 140);
-  int x = centerX + cos(radians(angle)) * (radius - 20);
-  int y = centerY + sin(radians(angle)) * (radius - 20);
-  tft.drawLine(centerX, centerY, x, y, TFT_RED);
-
-  // Draw value number
-  tft.fillRect(0, 100, 80, 30, TFT_BLACK);
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextSize(3);
-  tft.drawString(String(value), 50, 115);
-}
-
 void setup() {
   Serial.begin(115200);
-  randomSeed(analogRead(0));
-
-  pinMode(firstScreenCS, OUTPUT);
-  deselectScreens();
-
-  // Init both displays
-  digitalWrite(firstScreenCS, LOW);
   tft.init();
   tft.setRotation(2);
-  deselectScreens();
+  tft.fillScreen(TFT_BLACK);
 
-  selectScreen(firstScreenCS);
-  drawGaugeBackground();
-//   drawGaugeNeedle(50, -1);
-  deselectScreens();
+  setup_wifi();
+  client.setServer(mqtt_server, mqtt_port);
+  client.setCallback(callback);
 
-  drawGaugeBackground();
-//   drawGaugeNeedle(50, -1);
-  deselectScreens();
+  // Draw initial eyes
+  drawEye(centerX1, centerY, 0);
+  drawEye(centerX2, centerY, 0);
 }
 
 void loop() {
-  // Generate random values for both screens
-  int value1 = random(minValue, maxValue + 1);
+  if (!client.connected()) {
+    reconnect();
+  }
+  client.loop();
 
-  Serial.printf("Display 1 = %d\n", value1);
+  // Erase previous eyes
+  tft.fillEllipse(centerX1, centerY, eyeWidth + borderThickness, eyeHeight + borderThickness, TFT_BLACK);
+  tft.fillEllipse(centerX2, centerY, eyeWidth + borderThickness, eyeHeight + borderThickness, TFT_BLACK);
 
-  // Update display 1
-  selectScreen(firstScreenCS);
-  drawGaugeNeedle(value1, lastValue1);
-  deselectScreens();
-  lastValue1 = value1;
+  int pupilOffset = 0;
+  bool happy = false;
 
-  delay(1000);
+  // Decide pupil offset and emotion based on MQTT message
+  if (currentEmotion == "happy") {
+    happy = true;
+    pupilOffset = random(-5, 6);
+  } else if (currentEmotion == "sad") {
+    pupilOffset = random(-3, 4);
+  } else if (currentEmotion == "angry") {
+    pupilOffset = random(-10, 11);
+  } else { // neutral
+    pupilOffset = 0;
+  }
+
+  drawEye(centerX1, centerY, pupilOffset, happy);
+  drawEye(centerX2, centerY, pupilOffset, happy);
+
+  delay(500);
 }
+
+
+
+/* Das muss es sein
+Guessed Channel Layout for Input Stream #0.0 : mono
+Input #0, wav, from '/usr/share/sounds/alsa/Front_Center.wav':
+  Duration: 00:00:01.43, bitrate: 768 kb/s
+  Stream #0:0: Audio: pcm_s16le ([1][0][0][0] / 0x0001), 48000 Hz, mono, s16, 768 kb/s
+
+
+so sieht es aus:
+[mp3 @ 0x55ba609410] Estimating duration from bitrate, this may be inaccurate
+Input #0, mp3, from 'Answers/output.wav':
+  Duration: 00:00:02.33, start: 0.000000, bitrate: 160 kb/s
+  Stream #0:0: Audio: mp3, 24000 Hz, mono, fltp, 160 kb/s
+At least one output file must be specified
+*/
